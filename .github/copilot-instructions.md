@@ -207,7 +207,7 @@ MoonBlokz nodes exchange seven core message types for blockchain synchronization
 
 **Never change without coordinating network-wide upgrade:**
 - `RADIO_PACKET_SIZE = 215` - Wire format size
-- `RADIO_MAX_MESSAGE_SIZE = 2013` - Max payload before fragmentation
+- `RADIO_MAX_MESSAGE_SIZE = 2028` - Max payload before fragmentation (the 2015 B reference block + 13 B header, DEC-419)
 
 ## Public API (RadioCommunicatorManager)
 

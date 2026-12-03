@@ -146,9 +146,11 @@ pub const RADIO_PACKET_SIZE: usize = 215;
 
 /// Maximum size of a complete message payload in bytes
 ///
-/// Messages larger than a single packet are automatically fragmented.
+/// Messages larger than a single packet are automatically fragmented. 2028 is
+/// the 2015 B reference block tier plus the 13 B multi-packet message header
+/// (DEC-419), so a reference-tier block crosses the radio in 11 packets.
 /// **Compatibility critical**: All nodes in the network must use the same value.
-pub const RADIO_MAX_MESSAGE_SIZE: usize = 2013;
+pub const RADIO_MAX_MESSAGE_SIZE: usize = 2028;
 
 // Hardware dependent constants that only affect efficiency, not compatibility
 // These can be tuned per node without breaking interoperability
@@ -1548,14 +1550,18 @@ mod tests {
 
     #[test]
     fn test_radio_max_message_size_constant() {
-        assert_eq!(RADIO_MAX_MESSAGE_SIZE, 2013);
+        assert_eq!(RADIO_MAX_MESSAGE_SIZE, 2028);
         assert!(RADIO_MAX_MESSAGE_SIZE > RADIO_PACKET_SIZE);
     }
 
     #[test]
     fn test_radio_max_packet_count_constant() {
-        let expected = RADIO_MAX_MESSAGE_SIZE.div_ceil(RADIO_PACKET_SIZE);
+        // The message body after its 13 B header, in 200 B chunks (the packet
+        // size less the 15 B per-packet header): 2015 B → 11 packets.
+        let expected = (RADIO_MAX_MESSAGE_SIZE - RADIO_MULTI_PACKET_MESSAGE_HEADER_SIZE)
+            .div_ceil(RADIO_PACKET_SIZE - RADIO_MULTI_PACKET_PACKET_HEADER_SIZE);
         assert_eq!(RADIO_MAX_PACKET_COUNT, expected);
+        assert_eq!(RADIO_MAX_PACKET_COUNT, 11);
     }
 
     #[test]
