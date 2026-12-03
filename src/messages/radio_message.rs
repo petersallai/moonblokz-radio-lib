@@ -2103,6 +2103,31 @@ mod tests {
         assert!(msg.get_packet(count).is_none());
     }
 
+    /// DEC-419: a block of the 2015 B reference tier crosses the radio. Its
+    /// bytes after the 13 B message header need `RADIO_MAX_MESSAGE_SIZE` 2028;
+    /// at 2013 `add_block_with` panicked on any block above 2000 B.
+    #[test]
+    fn a_reference_tier_block_of_2015_bytes_round_trips() {
+        let block: Vec<u8> = (0..2015usize).map(|i| (i % 253) as u8).collect();
+        let msg = RadioMessage::add_block_with(7, 0x0A0B_0C0D, &block);
+        assert_eq!(msg.length(), RADIO_MULTI_PACKET_MESSAGE_HEADER_SIZE + 2015);
+
+        let count = msg.get_packet_count();
+        assert_eq!(count, 11);
+        let mut reassembled = RadioMessage::new();
+        for idx in 0..count {
+            let p = msg.get_packet(idx).expect("packet must exist");
+            reassembled.add_packet(&p).expect("packet should be valid");
+        }
+        assert_eq!(reassembled.message_type(), MessageType::AddBlock as u8);
+        assert_eq!(reassembled.length(), msg.length());
+        assert_eq!(
+            &reassembled.payload[RADIO_MULTI_PACKET_MESSAGE_HEADER_SIZE
+                ..RADIO_MULTI_PACKET_MESSAGE_HEADER_SIZE + 2015],
+            &block[..]
+        );
+    }
+
     #[test]
     fn new_from_single_packet_roundtrip_simple() {
         let m = RadioMessage::request_full_block_with(21, 0xDEAD_BEEF);
