@@ -40,12 +40,14 @@
 //! - RX state signaling prevents transmit/receive collisions
 //! - Integration with WaitPool enables request-response pattern matching
 
+use crate::node_scope::in_node;
 use crate::relay_manager::RelayResult;
 use crate::{
     IncomingMessageItem, MessageProcessingResult, MessageType, RxState, ScoringMatrix,
     CONNECTION_MATRIX_SIZE, INCOMING_PACKET_BUFFER_SIZE, LAST_RECEIVED_MESSAGE_BUFFER_SIZE,
     MAX_NODE_COUNT, RADIO_MULTI_PACKET_MESSAGE_HEADER_SIZE, WAIT_POOL_SIZE,
 };
+use core::future::Future;
 use embassy_futures::select::{select4, Either4};
 use embassy_sync::channel::TrySendError;
 use embassy_time::{Instant, Timer};
@@ -208,7 +210,7 @@ impl LastReceivedMessages {
 /// * `own_node_id` - This node's unique network identifier
 /// * `rng_seed` - Seed for random number generation
 #[embassy_executor::task(pool_size = MAX_NODE_COUNT)]
-pub(crate) async fn rx_handler_task(
+pub(crate) fn rx_handler_task(
     incoming_message_queue_sender: IncomingMessageQueueSender,
     outgoing_message_queue_sender: OutgoingMessageQueueSender,
     rx_packet_queue_receiver: RxPacketQueueReceiver,
@@ -222,7 +224,42 @@ pub(crate) async fn rx_handler_task(
     retry_interval_for_missing_packets: u8,
     own_node_id: u32,
     rng_seed: u64,
-) -> ! {
+) -> impl Future<Output = ()> {
+    in_node(
+        own_node_id,
+        rx_handler(
+            incoming_message_queue_sender,
+            outgoing_message_queue_sender,
+            rx_packet_queue_receiver,
+            rx_state_queue_sender,
+            process_result_queue_receiver,
+            echo_request_minimal_interval,
+            echo_messages_target_interval,
+            echo_gathering_timeout,
+            relay_position_delay,
+            scoring_matrix,
+            retry_interval_for_missing_packets,
+            own_node_id,
+            rng_seed,
+        ),
+    )
+}
+
+async fn rx_handler(
+    incoming_message_queue_sender: IncomingMessageQueueSender,
+    outgoing_message_queue_sender: OutgoingMessageQueueSender,
+    rx_packet_queue_receiver: RxPacketQueueReceiver,
+    rx_state_queue_sender: RxStateQueueSender,
+    process_result_queue_receiver: ProcessResultQueueReceiver,
+    echo_request_minimal_interval: u16,
+    echo_messages_target_interval: u8,
+    echo_gathering_timeout: u8,
+    relay_position_delay: u8,
+    scoring_matrix: ScoringMatrix,
+    retry_interval_for_missing_packets: u8,
+    own_node_id: u32,
+    rng_seed: u64,
+) {
     let mut packet_buffer: [Option<PacketBufferItem>; INCOMING_PACKET_BUFFER_SIZE] =
         [const { None }; INCOMING_PACKET_BUFFER_SIZE];
     let mut packet_check_buffer: [u8; INCOMING_PACKET_BUFFER_SIZE] =
@@ -242,11 +279,7 @@ pub(crate) async fn rx_handler_task(
 
     let mut next_missing_packet_check = Instant::now()
         + embassy_time::Duration::from_secs(retry_interval_for_missing_packets as u64);
-    log!(
-        log::Level::Info,
-        "[{}] RX handler task started",
-        own_node_id
-    );
+    log!(log::Level::Info, "RX handler task started");
     loop {
         match select4(
             rx_packet_queue_receiver.receive(),
@@ -263,8 +296,7 @@ pub(crate) async fn rx_handler_task(
                 }
                 if rx_packet.total_packet_count() == 1 {
                     log::trace!(
-                        "[{}] Received single-packet message: type: {}, sender: {}, length: {}",
-                        own_node_id,
+                        "Received single-packet message: type: {}, sender: {}, length: {}",
                         rx_packet.message_type(),
                         rx_packet.sender_node_id(),
                         rx_packet.length
@@ -276,20 +308,14 @@ pub(crate) async fn rx_handler_task(
                         outgoing_message_queue_sender,
                         incoming_message_queue_sender,
                         &mut relay_manager,
-                        own_node_id,
                     );
                 } else if rx_packet.total_packet_count() == 0 {
-                    log!(
-                        Level::Warn,
-                        "[{}] Received empty packet, skipping",
-                        own_node_id
-                    );
+                    log!(Level::Warn, "Received empty packet, skipping");
                     continue;
                 } else {
                     // Handle multi-packet message
                     log::trace!(
-                        "[{}] Received multi-packet message: type: {}, sender: {}, length: {}, packet {}/{}",
-                        own_node_id,
+                        "Received multi-packet message: type: {}, sender: {}, length: {}, packet {}/{}",
                         rx_packet.message_type(),
                         rx_packet.sender_node_id(),
                         rx_packet.length,
@@ -302,8 +328,7 @@ pub(crate) async fn rx_handler_task(
                     if total_packet_count > INCOMING_PACKET_BUFFER_SIZE {
                         log!(
                             Level::Warn,
-                            "[{}] Total packet count {} exceeds buffer capacity {}. Dropping message.",
-                            own_node_id,
+                            "Total packet count {} exceeds buffer capacity {}. Dropping message.",
                             total_packet_count,
                             INCOMING_PACKET_BUFFER_SIZE
                         );
@@ -315,7 +340,7 @@ pub(crate) async fn rx_handler_task(
                             .try_send(RxState::PacketedRxEnded)
                             .is_err()
                         {
-                            log::warn!("[{}] Failed to send PacketedRxEnded to rx_state_queue. The queue is full.", own_node_id);
+                            log::warn!("Failed to send PacketedRxEnded to rx_state_queue. The queue is full.");
                         }
                     } else if rx_state_queue_sender
                         .try_send(RxState::PacketedRxInProgress(
@@ -324,15 +349,14 @@ pub(crate) async fn rx_handler_task(
                         ))
                         .is_err()
                     {
-                        log::warn!("[{}] Failed to send PacketedRxInProgress to rx_state_queue. The queue is full.", own_node_id);
+                        log::warn!("Failed to send PacketedRxInProgress to rx_state_queue. The queue is full.");
                     }
 
                     if packet_index >= total_packet_count {
                         if let Some(sequence) = rx_packet.sequence() {
                             log!(
                                 Level::Warn,
-                                "[{}] Packet index out of bounds: sender: {}, sequence: {}, index: {}/{}",
-                                own_node_id,
+                                "Packet index out of bounds: sender: {}, sequence: {}, index: {}/{}",
                                 rx_packet.sender_node_id(),
                                 sequence,
                                 packet_index + 1,
@@ -341,8 +365,7 @@ pub(crate) async fn rx_handler_task(
                         } else {
                             log!(
                                 Level::Warn,
-                                "[{}] Packet index out of bounds: sender: {}, index: {}/{}",
-                                own_node_id,
+                                "Packet index out of bounds: sender: {}, index: {}/{}",
                                 rx_packet.sender_node_id(),
                                 packet_index + 1,
                                 total_packet_count
@@ -389,18 +412,16 @@ pub(crate) async fn rx_handler_task(
 
                     //if we already have this packet we can skip it
                     if already_received {
-                        log::trace!("[{}] Packet already received, skipping.", own_node_id);
+                        log::trace!("Packet already received, skipping.");
                         continue;
                     }
 
                     if first_from_message {
-                        log::trace!("[{}] First packet from new message received.", own_node_id);
+                        log::trace!("First packet from new message received.");
                         if last_received_messages.contains_message(&rx_packet) {
                             log!(
                                 Level::Trace,
-                                "[{}] Already have full message in last received messages cache, skipping.",
-                                own_node_id
-                            );
+                                "Already have full message in last received messages cache, skipping.");
                             //if we already have the full message (in the last received messages list), we can skip it.
                             continue;
                         } else {
@@ -418,12 +439,10 @@ pub(crate) async fn rx_handler_task(
                                 {
                                     log!(
                                         Level::Warn,
-                                        "[{}] Failed to send CheckIfAlreadyHaveMessage to incoming_message_queue. The queue is full. Dropping check for message: messagetype: {}, sequence: {}, payload_checksum: {}",
-                                        own_node_id,
+                                        "Failed to send CheckIfAlreadyHaveMessage to incoming_message_queue. The queue is full. Dropping check for message: messagetype: {}, sequence: {}, payload_checksum: {}",
                                         rx_packet.message_type(),
                                         sequence,
-                                        payload_checksum,
-                                    );
+                                        payload_checksum);
                                 }
                             }
                         }
@@ -431,10 +450,7 @@ pub(crate) async fn rx_handler_task(
 
                     //if we can't find an empty slot, we delete the message with the oldest last packet
                     if empty_index == PACKET_CHECK_BUFFER_EMPTY_VALUE {
-                        log::trace!(
-                            "[{}] No empty slot found, removing oldest packet.",
-                            own_node_id
-                        );
+                        log::trace!("No empty slot found, removing oldest packet.");
                         let mut oldest_index: u8 = 0;
                         let mut oldest_time =
                             Instant::now() + embassy_time::Duration::from_secs(60);
@@ -511,11 +527,7 @@ pub(crate) async fn rx_handler_task(
                     }
 
                     if all_packets_received {
-                        log!(
-                            Level::Trace,
-                            "[{}] All packets received for message",
-                            own_node_id
-                        );
+                        log!(Level::Trace, "All packets received for message");
                         // All packets received, create a RadioMessage
                         let mut radio_message = RadioMessage::new();
                         let mut assembly_failed = false;
@@ -527,8 +539,7 @@ pub(crate) async fn rx_handler_task(
                                 if let Err(_) = radio_message.add_packet(&packet_item.packet) {
                                     log!(
                                         Level::Error,
-                                        "[{}] Failed to add packet index {} to message",
-                                        own_node_id,
+                                        "Failed to add packet index {} to message",
                                         packet_index
                                     );
                                     assembly_failed = true;
@@ -538,8 +549,7 @@ pub(crate) async fn rx_handler_task(
                             } else {
                                 log!(
                                     Level::Error,
-                                    "[{}] Packet index {} not found in buffer",
-                                    own_node_id,
+                                    "Packet index {} not found in buffer",
                                     packet_index
                                 );
                                 assembly_failed = true;
@@ -568,7 +578,6 @@ pub(crate) async fn rx_handler_task(
                             outgoing_message_queue_sender,
                             incoming_message_queue_sender,
                             &mut relay_manager,
-                            own_node_id,
                         );
                     }
                 }
@@ -580,8 +589,7 @@ pub(crate) async fn rx_handler_task(
                     last_received_messages.add_message(msg);
                     log!(
                         Level::Trace,
-                        "[{}] New block added to last received messages: {}",
-                        own_node_id,
+                        "New block added to last received messages: {}",
                         msg.sequence().unwrap_or(0)
                     );
                 }
@@ -589,8 +597,7 @@ pub(crate) async fn rx_handler_task(
                     last_received_messages.add_message(msg);
                     log!(
                         Level::Trace,
-                        "[{}] New transaction added to last received messages: {}",
-                        own_node_id,
+                        "New transaction added to last received messages: {}",
                         msg.sequence().unwrap_or(0)
                     );
                 }
@@ -603,8 +610,7 @@ pub(crate) async fn rx_handler_task(
                 {
                     log!(
                         Level::Trace,
-                        "[{}] Already have message: type={}, sequence={}, checksum={}. Clearing from packet_buffer",
-                        own_node_id,
+                        "Already have message: type={}, sequence={}, checksum={}. Clearing from packet_buffer",
                         message_type,
                         sequence,
                         payload_checksum
@@ -639,21 +645,15 @@ pub(crate) async fn rx_handler_task(
                         let TrySendError::Full(failed_message) = result_error;
                         log!(
                             Level::Warn,
-                            "[{}] Failed to send message to outgoing_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
-                            own_node_id,
+                            "Failed to send message to outgoing_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
                             failed_message.message_type(),
-                            failed_message.sender_node_id(),
-                        );
+                            failed_message.sender_node_id());
                     };
                 }
             }
             Either4::Fourth(_) => {
                 // Time to check for missing packets
-                log!(
-                    Level::Trace,
-                    "[{}] Checking for missing packets",
-                    own_node_id
-                );
+                log!(Level::Trace, "Checking for missing packets");
                 next_missing_packet_check = Instant::now()
                     + embassy_time::Duration::from_secs(retry_interval_for_missing_packets as u64);
 
@@ -713,8 +713,7 @@ pub(crate) async fn rx_handler_task(
                                 if *packet_check == PACKET_CHECK_BUFFER_EMPTY_VALUE {
                                     log!(
                                         Level::Debug,
-                                        "[{}] Requesting missing packet index {} for message type {}, sequence {}, payload_checksum {}",
-                                        own_node_id,
+                                        "Requesting missing packet index {} for message type {}, sequence {}, payload_checksum {}",
                                         i,
                                         missing_packet.packet.message_type(),
                                         sequence,
@@ -726,8 +725,7 @@ pub(crate) async fn rx_handler_task(
                                     {
                                         log!(
                                             Level::Warn,
-                                            "[{}] Failed to add packet index {} to RequestBlockPart message. Maximum indexes reached.",
-                                            own_node_id,
+                                            "Failed to add packet index {} to RequestBlockPart message. Maximum indexes reached.",
                                             i
                                         );
                                     }
@@ -737,8 +735,7 @@ pub(crate) async fn rx_handler_task(
                             //send the message
                             log!(
                                 Level::Debug,
-                                "[{}] Sending missing packet request: {}",
-                                own_node_id,
+                                "Sending missing packet request: {}",
                                 missing_message.sequence().unwrap_or(0)
                             );
                             let result = outgoing_message_queue_sender.try_send(missing_message);
@@ -746,11 +743,9 @@ pub(crate) async fn rx_handler_task(
                                 let TrySendError::Full(failed_message) = result_error;
                                 log!(
                                     Level::Warn,
-                                    "[{}] Failed to send message to outgoing_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
-                                    own_node_id,
+                                    "Failed to send message to outgoing_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
                                     failed_message.message_type(),
-                                    failed_message.sender_node_id(),
-                                );
+                                    failed_message.sender_node_id());
                             };
                         }
                     }
@@ -779,7 +774,6 @@ pub(crate) async fn rx_handler_task(
 /// * `outgoing_message_queue_sender` - Queue sender for messages to relay/forward
 /// * `incoming_message_queue_sender` - Queue sender for messages to deliver to application
 /// * `relay_manager` - RelayManager instance for network topology and forwarding decisions
-/// * `own_node_id` - This node's unique network identifier for logging
 ///
 /// # Message Type Handling
 ///
@@ -799,11 +793,9 @@ fn process_message(
     outgoing_message_queue_sender: OutgoingMessageQueueSender,
     incoming_message_queue_sender: IncomingMessageQueueSender,
     relay_manager: &mut RelayManager<CONNECTION_MATRIX_SIZE, WAIT_POOL_SIZE>,
-    own_node_id: u32,
 ) {
     log::trace!(
-        "[{}] Processing incomming message: type: {}, sender: {}, length: {}",
-        own_node_id,
+        "Processing incomming message: type: {}, sender: {}, length: {}",
         message.message_type(),
         message.sender_node_id(),
         message.length()
@@ -816,8 +808,7 @@ fn process_message(
         if let Some(sequence) = message.sequence() {
             log!(
                 Level::Warn,
-                "[{}] CRC check failed for message: type: {}, sequence: {}, sender: {}. Dropping message.",
-                own_node_id,
+                "CRC check failed for message: type: {}, sequence: {}, sender: {}. Dropping message.",
                 message.message_type(),
                 sequence,
                 message.sender_node_id()
@@ -825,8 +816,7 @@ fn process_message(
         } else {
             log!(
                 Level::Warn,
-                "[{}] CRC check failed for message without sequence: type: {}, sender: {}. Dropping message.",
-                own_node_id,
+                "CRC check failed for message without sequence: type: {}, sender: {}. Dropping message.",
                 message.message_type(),
                 message.sender_node_id()
             );
@@ -847,11 +837,9 @@ fn process_message(
                 let TrySendError::Full(failed_message) = result_error;
                 log!(
                     Level::Warn,
-                    "[{}] Failed to send message to outgoing_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
-                    own_node_id,
+                    "Failed to send message to outgoing_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
                     failed_message.message_type(),
-                    failed_message.sender_node_id(),
-                );
+                    failed_message.sender_node_id());
             };
         }
         RelayResult::AlreadyHaveMessage => {
@@ -868,8 +856,7 @@ fn process_message(
         && should_process
     {
         log::debug!(
-            "[{}] *TM4* Routing message to incoming queue: sender: {}, type: {}, length: {}, sequence: {}",
-            own_node_id,
+            "*TM4* Routing message to incoming queue: sender: {}, type: {}, length: {}, sequence: {}",
             message.sender_node_id(),
             message.message_type(),
             message.length(),
@@ -886,11 +873,9 @@ fn process_message(
             };
             log!(
                 Level::Warn,
-                "[{}] Failed to send message to incoming_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
-                own_node_id,
+                "Failed to send message to incoming_message_queue. The queue is full. Dropping message: messagetype: {}, sender_node_id: {}",
                 failed_message.message_type(),
-                failed_message.sender_node_id(),
-            );
+                failed_message.sender_node_id());
         };
     }
 }
@@ -931,7 +916,7 @@ mod tests {
 
         let mut rm = new_rm();
         let msg = RadioMessage::request_echo_with(2);
-        process_message(msg, 10, out_tx, in_tx, &mut rm, 1);
+        process_message(msg, 10, out_tx, in_tx, &mut rm);
 
         // With echo pooling, there is no immediate outgoing echo
         assert!(out_rx.try_receive().is_err(), "no immediate echo expected");
@@ -959,7 +944,7 @@ mod tests {
 
         let mut rm = new_rm();
         let msg = RadioMessage::add_block_with(3, 100, &[1, 2, 3]);
-        process_message(msg, 5, out_tx, in_tx, &mut rm, 1);
+        process_message(msg, 5, out_tx, in_tx, &mut rm);
 
         // Incoming should have the AddBlock
         let item = in_rx.try_receive().expect("expected an incoming message");
@@ -1002,7 +987,7 @@ mod tests {
 
         // Process an equal message: should be treated as duplicate
         let dup = RadioMessage::add_block_with(4, 5, &[9]); // different sender ignored in equality
-        process_message(dup, 0, out_tx, in_tx, &mut rm, 1);
+        process_message(dup, 0, out_tx, in_tx, &mut rm);
 
         assert!(in_rx.try_receive().is_err());
         assert!(out_rx.try_receive().is_err());

@@ -44,11 +44,13 @@
 //! - Embassy async task model matches hardware implementation
 //! - Compatible with the same API as physical radio devices
 
+use crate::node_scope::in_node;
 use crate::RadioPacket;
 use crate::ReceivedPacket;
 use crate::RxPacketQueueSender;
 use crate::TxPacketQueueReceiver;
 use crate::MAX_NODE_COUNT;
+use core::future::Future;
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::Timer;
@@ -181,7 +183,7 @@ pub enum RadioInputMessage {
 /// * `radio_device` - RadioDevice instance with input/output queues
 /// * `tx_receiver` - Channel receiver for outgoing packets from TX scheduler
 /// * `rx_sender` - Channel sender for incoming packets to RX handler
-/// * `own_node_id` - This node's unique identifier for logging
+/// * `own_node_id` - This node's unique identifier, for the logger
 /// * `rng_seed` - Seed for random number generator (used for CAD backoff)
 ///
 /// # Behavior
@@ -202,18 +204,26 @@ pub enum RadioInputMessage {
 /// - Input queue: receives CADResponse and ReceivePacket from simulator
 /// - Simulator is responsible for implementing network topology and packet routing
 #[embassy_executor::task(pool_size = MAX_NODE_COUNT)]
-pub async fn radio_device_task(
+pub fn radio_device_task(
     radio_device: RadioDevice,
     tx_receiver: TxPacketQueueReceiver,
     rx_sender: RxPacketQueueSender,
     own_node_id: u32,
     rng_seed: u64,
+) -> impl Future<Output = ()> {
+    in_node(
+        own_node_id,
+        simulated_radio(radio_device, tx_receiver, rx_sender, rng_seed),
+    )
+}
+
+async fn simulated_radio(
+    radio_device: RadioDevice,
+    tx_receiver: TxPacketQueueReceiver,
+    rx_sender: RxPacketQueueSender,
+    rng_seed: u64,
 ) {
-    log!(
-        Level::Info,
-        "[{}] Simulated radio device task started",
-        own_node_id
-    );
+    log!(Level::Info, "Simulated radio device task started");
     let mut rng = WyRand::seed_from_u64(rng_seed);
     loop {
         let mut next_cad = true;
@@ -225,19 +235,15 @@ pub async fn radio_device_task(
         {
             Either::First(message) => match message {
                 RadioInputMessage::ReceivePacket(pkt) => {
-                    log!(Level::Trace, "[{}] Received packet: {:?}", own_node_id, pkt);
+                    log!(Level::Trace, "Received packet: {:?}", pkt);
                     rx_sender.send(pkt).await;
                 }
                 RadioInputMessage::CADResponse(_busy) => {
-                    log!(
-                        Level::Warn,
-                        "[{}] Not waiting for CAD response. Dropping.",
-                        own_node_id
-                    );
+                    log!(Level::Warn, "Not waiting for CAD response. Dropping.");
                 }
             },
             Either::Second(packet) => loop {
-                log!(Level::Trace, "[{}] Requesting CAD", own_node_id);
+                log!(Level::Trace, "Requesting CAD");
                 if next_cad {
                     radio_device
                         .output_queue_sender
@@ -247,17 +253,12 @@ pub async fn radio_device_task(
 
                 match radio_device.input_queue_receiver.receive().await {
                     RadioInputMessage::ReceivePacket(pkt) => {
-                        log!(Level::Trace, "[{}] Received packet: {:?}", own_node_id, pkt);
+                        log!(Level::Trace, "Received packet: {:?}", pkt);
                         rx_sender.send(pkt).await;
                         next_cad = false;
                     }
                     RadioInputMessage::CADResponse(busy) => {
-                        log!(
-                            Level::Trace,
-                            "[{}] Received CAD response: busy={}",
-                            own_node_id,
-                            busy
-                        );
+                        log!(Level::Trace, "Received CAD response: busy={}", busy);
                         next_cad = true;
                         if busy {
                             Timer::after(embassy_time::Duration::from_millis(
@@ -267,12 +268,7 @@ pub async fn radio_device_task(
                             .await;
                             continue;
                         } else {
-                            log!(
-                                Level::Trace,
-                                "[{}] Channel clear, sending packet: {:?}",
-                                own_node_id,
-                                packet
-                            );
+                            log!(Level::Trace, "Channel clear, sending packet: {:?}", packet);
                             radio_device
                                 .output_queue_sender
                                 .send(RadioOutputMessage::SendPacket(packet))

@@ -52,9 +52,11 @@
 //! - Backpressure handling drops packets if RX queue is full
 //! - Compatible with the same API as other radio device implementations
 
+use crate::node_scope::in_node;
 use crate::RxPacketQueueSender;
 use crate::TxPacketQueueReceiver;
 use crate::MAX_NODE_COUNT;
+use core::future::Future;
 use log::{log, Level};
 
 /// Echo radio device task - loops packets back for testing
@@ -67,7 +69,7 @@ use log::{log, Level};
 /// * `radio_device` - RadioDevice instance (zero-sized, stateless)
 /// * `tx_receiver` - Channel receiver for outgoing packets
 /// * `rx_sender` - Channel sender for incoming (echoed) packets
-/// * `own_node_id` - This node's unique identifier for logging
+/// * `own_node_id` - This node's unique identifier, for the logger
 /// * `_rng_seed` - Unused random seed (kept for API compatibility)
 ///
 /// # Task Pool
@@ -80,19 +82,27 @@ use log::{log, Level};
 /// - Drops packets if RX queue is full (backpressure handling)
 /// - Logs warnings when packets are dropped with node identification
 #[embassy_executor::task(pool_size = MAX_NODE_COUNT)]
-pub async fn radio_device_task(
-    mut radio_device: RadioDevice,
+pub fn radio_device_task(
+    radio_device: RadioDevice,
     tx_receiver: TxPacketQueueReceiver,
     rx_sender: RxPacketQueueSender,
     own_node_id: u32,
     _rng_seed: u64,
-) -> ! {
-    log!(
-        Level::Info,
-        "[{}] Echo radio device task started",
-        own_node_id
-    );
-    radio_device.run(tx_receiver, rx_sender, own_node_id).await
+) -> impl Future<Output = ()> {
+    in_node(
+        own_node_id,
+        echo_radio(radio_device, tx_receiver, rx_sender, _rng_seed),
+    )
+}
+
+async fn echo_radio(
+    mut radio_device: RadioDevice,
+    tx_receiver: TxPacketQueueReceiver,
+    rx_sender: RxPacketQueueSender,
+    _rng_seed: u64,
+) {
+    log!(Level::Info, "Echo radio device task started");
+    radio_device.run(tx_receiver, rx_sender).await
 }
 
 /// Echo radio device - loopback implementation for testing
@@ -164,15 +174,10 @@ impl RadioDevice {
         &mut self,
         tx_receiver: TxPacketQueueReceiver,
         rx_sender: RxPacketQueueSender,
-        own_node_id: u32,
     ) -> ! {
         loop {
             let packet = tx_receiver.receive().await;
-            log::trace!(
-                "[{}] Echoing packet: type {}",
-                own_node_id,
-                packet.message_type()
-            );
+            log::trace!("Echoing packet: type {}", packet.message_type());
             match rx_sender.try_send(crate::ReceivedPacket {
                 packet,
                 link_quality: 63,
@@ -182,8 +187,7 @@ impl RadioDevice {
                     // Backpressure: drop echoed packet and log
                     log!(
                         Level::Warn,
-                        "[{}] RX queue full, dropping echoed packet. type: {}",
-                        own_node_id,
+                        "RX queue full, dropping echoed packet. type: {}",
                         received_packet.packet.message_type()
                     );
                 }

@@ -282,12 +282,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             connection_matrix_nodes: [0; CONNECTION_MATRIX_SIZE],
             connected_nodes_count: 1, // Start with one node (own node)
 
-            wait_pool: WaitPool::with(
-                wait_position_delay as u64,
-                scoring_matrix,
-                own_node_id,
-                rng.next_u64(),
-            ),
+            wait_pool: WaitPool::with(wait_position_delay as u64, scoring_matrix, rng.next_u64()),
             echo_responses_wait_pool: [None; ECHO_RESPONSES_WAIT_POOL_SIZE],
             next_echo_request_time: Instant::now()
                 + Duration::from_secs(rng.next_u64() % (echo_request_minimal_interval as u64 * 60)),
@@ -377,8 +372,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         let mut result = None;
         log!(
             log::Level::Debug,
-            "[{}] Echo responses wait pool full, replacing oldest entry.",
-            self.own_node_id
+            "Echo responses wait pool full, replacing oldest entry."
         );
         if let Some(old_item) = &self.echo_responses_wait_pool[next_index] {
             result = Some(RadioMessage::echo_with(
@@ -424,7 +418,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
     pub(crate) fn process_timed_tasks(&mut self) -> RelayResult {
         //send a request_echo periodically
         if Instant::now() >= self.next_echo_request_time {
-            log::debug!("[{}] Sending echo request", self.own_node_id);
+            log::debug!("Sending echo request");
             // Calculate adaptive echo request interval based on network size. This calculation will never overflow as CONNECTION_MATRIX_SIZE is limited to small numbers (hardware limitation, because of memory size). We don't use checks for optimal performance.
             // Echo request + Echo responses + Echo results
             let message_count = if self.connected_nodes_count == 0 {
@@ -450,10 +444,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             let echo_request = RadioMessage::request_echo_with(self.own_node_id);
 
             // Increment dirty counter for all nodes in connection matrix
-            log::trace!(
-                "[{}] Sending echo request, updating dirty counters for all nodes",
-                self.own_node_id
-            );
+            log::trace!("Sending echo request, updating dirty counters for all nodes");
             for sender_index in 0..self.connected_nodes_count {
                 for receiver_index in 0..self.connected_nodes_count {
                     // Skip the diagonal (sender to itself)
@@ -489,10 +480,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
 
         //if we are in echo gathering phase, check if timeout passed and send echo results
         if Instant::now() >= self.echo_gathering_end_time.unwrap_or(Instant::MAX) {
-            log::debug!(
-                "[{}] Echo gathering timeout passed, sending echo results",
-                self.own_node_id
-            );
+            log::debug!("Echo gathering timeout passed, sending echo results");
             // If echo gathering timeout has passed, reset the echo gathering end time
             self.echo_gathering_end_time = None;
             // Send an echo result message with the current connection matrix
@@ -515,10 +503,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
                         )
                         .is_err()
                     {
-                        log::warn!(
-                            "[{}] Echo result message full, cannot add more items",
-                            self.own_node_id
-                        );
+                        log::warn!("Echo result message full, cannot add more items");
                         break;
                     }
                 }
@@ -530,11 +515,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         if let Some(mut message) = self.wait_pool.get_next_activated_message() {
             message.set_sender_node_id(self.own_node_id);
             if let Some(sequence) = message.sequence() {
-                log::debug!(
-                    "[{}] Sending relayed message: sequence: {}",
-                    self.own_node_id,
-                    sequence
-                );
+                log::debug!("Sending relayed message: sequence: {}", sequence);
             }
             return RelayResult::SendMessage(message);
         }
@@ -573,8 +554,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
     /// - Wait pool: Provides sender's connection vector for relay scoring
     pub(crate) fn process_received_packet(&mut self, packet: &RadioPacket, link_quality: u8) {
         log::trace!(
-            "[{}] Processing received packet from node {}, link quality {}",
-            self.own_node_id,
+            "Processing received packet from node {}, link quality {}",
             packet.sender_node_id(),
             link_quality
         );
@@ -644,8 +624,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             .position(|&id| id == message.sender_node_id());
         if sender_index_opt.is_none() {
             log::trace!(
-                "[{}] Adding new sender node to connection matrix: {}",
-                self.own_node_id,
+                "Adding new sender node to connection matrix: {}",
                 message.sender_node_id()
             );
             // If the sender node is not in the connection matrix, add it
@@ -656,10 +635,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
                 self.connection_matrix_nodes[self.connected_nodes_count] = message.sender_node_id();
                 self.connected_nodes_count += 1;
             } else {
-                log::trace!(
-                    "[{}] Connection matrix full, finding lowest quality node to replace",
-                    self.own_node_id
-                );
+                log::trace!("Connection matrix full, finding lowest quality node to replace");
                 //find the node with the lowest link quality and replace it
                 let mut lowest_quality_index = CONNECTION_MATRIX_SIZE;
                 let mut lowest_quality = 255;
@@ -674,8 +650,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
                 // If we found a node with lower link quality, replace it
                 if lowest_quality < last_link_quality {
                     log::trace!(
-                        "[{}] Replacing node {} with new node {} in connection matrix",
-                        self.own_node_id,
+                        "Replacing node {} with new node {} in connection matrix",
                         self.connection_matrix_nodes[lowest_quality_index],
                         message.sender_node_id()
                     );
@@ -700,8 +675,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         // If message is an echo_request, send a reply echo message
         if message.message_type() == MessageType::RequestEcho as u8 {
             log::trace!(
-                "[{}] Received echo request from node {}, preparing reply",
-                self.own_node_id,
+                "Received echo request from node {}, preparing reply",
                 message.sender_node_id()
             );
 
@@ -718,8 +692,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         // If message is an echo_response
         if message.message_type() == MessageType::Echo as u8 {
             log::trace!(
-                "[{}] Received echo response from node {}, updating connection matrix",
-                self.own_node_id,
+                "Received echo response from node {}, updating connection matrix",
                 message.sender_node_id()
             );
             if let Some((target_node, link_quality)) = message.get_echo_data() {
@@ -742,8 +715,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         //If message is an echo_result
         if message.message_type() == MessageType::EchoResult as u8 {
             log::trace!(
-                "[{}] Received echo result from node {}, updating connection matrix",
-                self.own_node_id,
+                "Received echo result from node {}, updating connection matrix",
                 message.sender_node_id()
             );
             if let Some(iterator) = message.get_echo_result_data_iterator() {
@@ -784,8 +756,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             && self.wait_pool.contains_message_or_reply(message)
         {
             log::trace!(
-                "[{}] Received already received message from node {}, updating wait pool",
-                self.own_node_id,
+                "Received already received message from node {}, updating wait pool",
                 message.sender_node_id()
             );
             if let Some(sequence) = message.sequence() {
@@ -830,8 +801,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         match result {
             MessageProcessingResult::RequestedBlockNotFound(sequence) => {
                 log::trace!(
-                    "[{}] Requested block not found, adding a request for it to wait pool: sequence {}",
-                    self.own_node_id,
+                    "Requested block not found, adding a request for it to wait pool: sequence {}",
                     sequence
                 );
                 self.wait_pool.add_or_update_message(
@@ -844,8 +814,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             }
             MessageProcessingResult::RequestedBlockFound(message) => {
                 log::trace!(
-                    "[{}] Requested block found, adding relaying to wait pool for relay: sequence {}",
-                    self.own_node_id,
+                    "Requested block found, adding relaying to wait pool for relay: sequence {}",
                     message.sequence().unwrap_or(0)
                 );
                 self.wait_pool.add_or_update_message(
@@ -858,8 +827,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             }
             MessageProcessingResult::RequestedBlockPartsFound(message, requestor_node) => {
                 log::trace!(
-                    "[{}] Requested block parts found, adding relaying to wait pool for relay: sequence {}, requestor {}",
-                    self.own_node_id,
+                    "Requested block parts found, adding relaying to wait pool for relay: sequence {}, requestor {}",
                     message.sequence().unwrap_or(0),
                     requestor_node
                 );
@@ -880,8 +848,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             }
             MessageProcessingResult::NewBlockAdded(message) => {
                 log::trace!(
-                    "[{}] New block added, adding relaying to wait pool for relay: sequence {}",
-                    self.own_node_id,
+                    "New block added, adding relaying to wait pool for relay: sequence {}",
                     message.sequence().unwrap_or(0)
                 );
                 //find sender in nodes connection list
@@ -909,8 +876,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             }
             MessageProcessingResult::NewTransactionAdded(message) => {
                 log::trace!(
-                    "[{}] New transaction added, adding relaying to wait pool for relay: sequence {}",
-                    self.own_node_id,
+                    "New transaction added, adding relaying to wait pool for relay: sequence {}",
                     message.sequence().unwrap_or(0)
                 );
                 //Linear search is fine here, as CONNECTION_MATRIX_SIZE is limited to small numbers (hardware limitation, because of memory size). We don't use more complex data structures for optimal performance.
@@ -935,8 +901,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
             }
             MessageProcessingResult::SendReplyTransaction(message) => {
                 log::trace!(
-                    "[{}] Sending reply transaction, adding relaying to wait pool for relay: sequence {}",
-                    self.own_node_id,
+                    "Sending reply transaction, adding relaying to wait pool for relay: sequence {}",
                     message.sequence().unwrap_or(0)
                 );
                 self.wait_pool.add_or_update_message(
@@ -948,10 +913,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
                 );
             }
             MessageProcessingResult::NewSupportAdded(message) => {
-                log::trace!(
-                    "[{}] New support added, adding relaying to wait pool for relay.",
-                    self.own_node_id
-                );
+                log::trace!("New support added, adding relaying to wait pool for relay.");
                 //Linear search is fine here, as CONNECTION_MATRIX_SIZE is limited to small numbers (hardware limitation, because of memory size). We don't use more complex data structures for optimal performance.
                 let sender_index = self
                     .connection_matrix_nodes
@@ -997,8 +959,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
         ];
 
         log::info!(
-            "[{}] *TM9* Logging Connection Matrix, node_count: {}",
-            self.own_node_id,
+            "*TM9* Logging Connection Matrix, node_count: {}",
             self.connected_nodes_count
         );
 
@@ -1022,8 +983,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
                 let encoded_str = core::str::from_utf8(&buffer[..chunk_len]).unwrap_or("");
 
                 log::info!(
-                    "[{}] *TM9* connection_matrix_row: {}, values:{}",
-                    self.own_node_id,
+                    "*TM9* connection_matrix_row: {}, values:{}",
                     node_id,
                     encoded_str
                 );
@@ -1031,10 +991,7 @@ impl<const CONNECTION_MATRIX_SIZE: usize, const WAIT_POOL_SIZE: usize>
                 col = chunk_end;
             }
         }
-        log::info!(
-            "[{}] *TM9* Logging Connection Matrix ended",
-            self.own_node_id
-        );
+        log::info!("*TM9* Logging Connection Matrix ended");
     }
 }
 
