@@ -257,9 +257,6 @@ pub(crate) struct WaitPool<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_
 
     /// Random number generator for jitter
     rng: WyRand,
-
-    /// This node's ID
-    own_node_id: u32,
 }
 
 impl<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_SIZE: usize>
@@ -272,23 +269,16 @@ impl<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_SIZE: usize>
     /// * `relay_position_delay` - Seconds of delay per position in relay queue
     /// * `scoring_matrix` - Configuration for relay scoring algorithm
     /// * `rng_seed` - Seed for random number generation (for jitter)
-    /// * `own_node_id` - This node's unique identifier for logging
     ///
     /// # Returns
     ///
     /// A new wait pool with no messages
-    pub fn with(
-        relay_position_delay: u64,
-        scoring_matrix: ScoringMatrix,
-        own_node_id: u32,
-        rng_seed: u64,
-    ) -> Self {
+    pub fn with(relay_position_delay: u64, scoring_matrix: ScoringMatrix, rng_seed: u64) -> Self {
         Self {
             items: [const { None }; WAIT_POOL_SIZE],
             relay_position_delay,
             scoring_matrix,
             rng: WyRand::seed_from_u64(rng_seed),
-            own_node_id,
         }
     }
 
@@ -388,8 +378,7 @@ impl<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_SIZE: usize>
                         {
                             log!(
                                 log::Level::Trace,
-                                "[{}] Message removed from wait pool: sequence: {}",
-                                self.own_node_id,
+                                "Message removed from wait pool: sequence: {}",
                                 sequence
                             );
                             *item_opt = None;
@@ -411,8 +400,7 @@ impl<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_SIZE: usize>
 
                         log!(
                             log::Level::Trace,
-                            "[{}] updating waitpool item: sequence: {}, position: {}, activation_time: {} s",
-                            self.own_node_id,
+                            "updating waitpool item: sequence: {}, position: {}, activation_time: {} s",
                             sequence,
                             position,
                             item.activation_time.duration_since(Instant::now()).as_secs()
@@ -512,8 +500,7 @@ impl<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_SIZE: usize>
             //do not add low score items
             log!(
                 log::Level::Trace,
-                "[{}] Message not added to wait pool due to low score: sequence: {}, score: {}",
-                self.own_node_id,
+                "Message not added to wait pool due to low score: sequence: {}, score: {}",
                 new_item.message.sequence().unwrap_or(0),
                 score
             );
@@ -558,8 +545,7 @@ impl<const WAIT_POOL_SIZE: usize, const CONNECTION_MATRIX_SIZE: usize>
         if min_index < WAIT_POOL_SIZE {
             log!(
                 log::Level::Trace,
-                "[{}] adding item to waitpool: sequence: {}, position: {}, activation_time: {} s",
-                self.own_node_id,
+                "adding item to waitpool: sequence: {}, position: {}, activation_time: {} s",
                 new_item.message.sequence().unwrap_or(0),
                 position,
                 new_item
@@ -663,7 +649,7 @@ mod tests {
 
     fn pool() -> Pool {
         // Uniform weights and a zero relay limit: every item scores above zero and is kept.
-        WaitPool::with(1, ScoringMatrix::new([[1, 1, 1, 1]; 4], 16, 48, 0), 1, 42)
+        WaitPool::with(1, ScoringMatrix::new([[1, 1, 1, 1]; 4], 16, 48, 0), 42)
     }
 
     fn support(sender: u32, supporter: u32) -> RadioMessage {

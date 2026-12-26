@@ -30,7 +30,9 @@
 //! - `delay_between_tx_messages`: Delay in seconds between complete messages
 //! - Random jitter is added to prevent systematic collisions
 
+use crate::node_scope::in_node;
 use core::cmp::max;
+use core::future::Future;
 use embassy_futures::select::{select, Either};
 use embassy_time::{Duration, Instant, Timer};
 use log::log;
@@ -46,7 +48,6 @@ fn calculate_rx_state_delay_timeout(
     rxstate: RxState,
     rx_state_delay_timeout: Instant,
     delay_between_packets: u16,
-    own_node_id: u32,
 ) -> Instant {
     match rxstate {
         RxState::PacketedRxInProgress(packet_index, total_packet_count) => {
@@ -58,8 +59,7 @@ fn calculate_rx_state_delay_timeout(
             let updated_timeout = max(rx_state_delay_timeout, new_delay_timeout);
             log!(
                 log::Level::Trace,
-                "[{}] Multi-packet RX in progress: packet {}/{}, TX delayed for: {} ms",
-                own_node_id,
+                "Multi-packet RX in progress: packet {}/{}, TX delayed for: {} ms",
                 packet_index,
                 total_packet_count,
                 (updated_timeout - Instant::now()).as_millis()
@@ -69,8 +69,7 @@ fn calculate_rx_state_delay_timeout(
         RxState::PacketedRxEnded => {
             log!(
                 log::Level::Trace,
-                "[{}] Multi-packet RX ended, clearing TX delay",
-                own_node_id
+                "Multi-packet RX ended, clearing TX delay"
             );
             Instant::now()
         }
@@ -82,13 +81,11 @@ async fn send_message_to_radio(
     message: &crate::RadioMessage,
     radio_device_sender: &TxPacketQueueSender,
     delay_between_packets_duration: Duration,
-    own_node_id: u32,
 ) {
     let packet_count = message.get_packet_count();
     log!(
         log::Level::Trace,
-        "[{}] Sending message to radio device: type: {}, packet count: {}",
-        own_node_id,
+        "Sending message to radio device: type: {}, packet count: {}",
         message.message_type(),
         packet_count
     );
@@ -102,8 +99,7 @@ async fn send_message_to_radio(
                     // Successfully sent the packet, update last transmission time
                     log!(
                         log::Level::Trace,
-                        "[{}] Sent packet to radio device: packet: {}/{}",
-                        own_node_id,
+                        "Sent packet to radio device: packet: {}/{}",
                         i + 1,
                         packet_count
                     );
@@ -111,8 +107,7 @@ async fn send_message_to_radio(
                 Err(embassy_sync::channel::TrySendError::Full(packet)) => {
                     log!(
                         log::Level::Warn,
-                        "[{}] TX packet queue full, dropping packet. type: {}",
-                        own_node_id,
+                        "TX packet queue full, dropping packet. type: {}",
                         packet.message_type()
                     );
                 }
@@ -121,8 +116,7 @@ async fn send_message_to_radio(
         } else {
             log!(
                 log::Level::Error,
-                "[{}] Failed to get packet {}/{} from message",
-                own_node_id,
+                "Failed to get packet {}/{} from message",
                 i,
                 message.get_packet_count()
             );
@@ -147,11 +141,11 @@ async fn send_message_to_radio(
 /// * `delay_between_packets` - Minimum delay in milliseconds between individual packets
 /// * `delay_between_messages` - Minimum delay in seconds between message transmissions
 /// * `tx_maximum_random_delay` - Maximum jitter in milliseconds added to transmission timing
-/// * `own_node_id` - This node's unique identifier for logging
+/// * `own_node_id` - This node's unique identifier, for the logger
 /// * `rng_seed` - Seed for the random number generator to ensure varied timing
 ///
 #[embassy_executor::task(pool_size = MAX_NODE_COUNT)]
-pub(crate) async fn tx_scheduler_task(
+pub(crate) fn tx_scheduler_task(
     outgoing_message_queue_receiver: OutgoingMessageQueueReceiver,
     rx_state_queue_receiver: crate::RxStateQueueReceiver,
     radio_device_sender: TxPacketQueueSender,
@@ -160,17 +154,36 @@ pub(crate) async fn tx_scheduler_task(
     tx_maximum_random_delay: u16,
     own_node_id: u32,
     rng_seed: u64,
-) -> ! {
+) -> impl Future<Output = ()> {
+    in_node(
+        own_node_id,
+        tx_scheduler(
+            outgoing_message_queue_receiver,
+            rx_state_queue_receiver,
+            radio_device_sender,
+            delay_between_packets,
+            delay_between_messages,
+            tx_maximum_random_delay,
+            rng_seed,
+        ),
+    )
+}
+
+async fn tx_scheduler(
+    outgoing_message_queue_receiver: OutgoingMessageQueueReceiver,
+    rx_state_queue_receiver: crate::RxStateQueueReceiver,
+    radio_device_sender: TxPacketQueueSender,
+    delay_between_packets: u16,
+    delay_between_messages: u8,
+    tx_maximum_random_delay: u16,
+    rng_seed: u64,
+) {
     let mut rng = WyRand::seed_from_u64(rng_seed);
     let mut last_tx_time = Instant::now();
     let mut rx_state_delay_timeout = Instant::now();
     let delay_between_messages_duration = Duration::from_secs(delay_between_messages as u64);
     let delay_between_packets_duration = Duration::from_millis(delay_between_packets as u64);
-    log!(
-        log::Level::Info,
-        "[{}] TX scheduler task started",
-        own_node_id
-    );
+    log!(log::Level::Info, "TX scheduler task started");
     loop {
         match select(
             outgoing_message_queue_receiver.receive(),
@@ -216,7 +229,6 @@ pub(crate) async fn tx_scheduler_task(
                                     rxstate,
                                     rx_state_delay_timeout,
                                     delay_between_packets,
-                                    own_node_id,
                                 );
                                 // Continue loop to recalculate delays
                             }
@@ -229,7 +241,6 @@ pub(crate) async fn tx_scheduler_task(
                     &message,
                     &radio_device_sender,
                     delay_between_packets_duration,
-                    own_node_id,
                 )
                 .await;
                 last_tx_time = Instant::now();
@@ -239,7 +250,6 @@ pub(crate) async fn tx_scheduler_task(
                     rxstate,
                     rx_state_delay_timeout,
                     delay_between_packets,
-                    own_node_id,
                 );
             }
         }

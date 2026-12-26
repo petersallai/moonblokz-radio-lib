@@ -49,6 +49,7 @@
 //! - DMA channels for TX and RX operations
 
 use crate::calculate_link_quality;
+use crate::node_scope::in_node;
 use crate::MessageType;
 use crate::RadioPacket;
 use crate::ReceivedPacket;
@@ -89,6 +90,7 @@ use crate::TxPacketQueueReceiver;
 /// };
 /// ```
 use crate::RADIO_PACKET_SIZE;
+use core::future::Future;
 
 use embassy_futures::select::{select, Either};
 use embassy_rp::gpio::AnyPin;
@@ -248,7 +250,7 @@ enum RadioDeviceState {
 /// * `radio_device` - Initialized RadioDevice instance
 /// * `tx_receiver` - Channel receiver for outgoing packets
 /// * `rx_sender` - Channel sender for incoming packets
-/// * `own_node_id` - This node's unique identifier for logging
+/// * `own_node_id` - This node's unique identifier, for the logger
 /// * `rng_seed` - Seed for random number generator (used for CAD backoff)
 ///
 /// # Behavior
@@ -263,16 +265,26 @@ enum RadioDeviceState {
 /// random jitter up to CAD_MAX_ADDITIONAL_WAIT_TIME before retrying.
 #[cfg_attr(feature = "std", embassy_executor::task(pool_size = 100))]
 #[cfg_attr(feature = "embedded", embassy_executor::task(pool_size = 1))]
-pub async fn radio_device_task(
-    mut radio_device: RadioDevice,
+pub fn radio_device_task(
+    radio_device: RadioDevice,
     tx_receiver: TxPacketQueueReceiver,
     rx_sender: RxPacketQueueSender,
     own_node_id: u32,
     rng_seed: u64,
-) -> ! {
-    radio_device
-        .run(tx_receiver, rx_sender, own_node_id, rng_seed)
-        .await
+) -> impl Future<Output = ()> {
+    in_node(
+        own_node_id,
+        lora_radio(radio_device, tx_receiver, rx_sender, rng_seed),
+    )
+}
+
+async fn lora_radio(
+    mut radio_device: RadioDevice,
+    tx_receiver: TxPacketQueueReceiver,
+    rx_sender: RxPacketQueueSender,
+    rng_seed: u64,
+) {
+    radio_device.run(tx_receiver, rx_sender, rng_seed).await
 }
 
 /// LoRa SX1262 Radio Device
@@ -327,7 +339,6 @@ impl RadioDevice {
     /// * `tx_dma` - DMA channel for SPI transmit
     /// * `rx_dma` - DMA channel for SPI receive
     /// * `lora_frequency_in_hz` - LoRa carrier frequency in Hz (e.g., 915_000_000)
-    /// * `own_node_id` - This node's unique identifier for logging
     ///
     /// # Returns
     /// * `Ok(())` if initialization succeeds
@@ -366,7 +377,6 @@ impl RadioDevice {
         spreading_factor: SpreadingFactor,
         bandwidth: Bandwidth,
         coding_rate: CodingRate,
-        own_node_id: u32,
     ) -> Result<(), RadioDeviceInitError> {
         let spi_nss = Output::new(spi_nss_pin, Level::High);
         let reset = Output::new(reset_pin, Level::High);
@@ -377,7 +387,7 @@ impl RadioDevice {
         } else {
             None
         };
-        log::trace!("[{}] Initializing spi_device", own_node_id);
+        log::trace!("Initializing spi_device");
         let spi = Spi::new(
             spi,
             clk_pin,
@@ -401,7 +411,7 @@ impl RadioDevice {
             rx_boost: true,
         };
 
-        log::trace!("[{}] Initializing interface variant", own_node_id);
+        log::trace!("Initializing interface variant");
         let iv = match GenericSx126xInterfaceVariant::new(reset, dio1, busy, None, None) {
             Ok(interface) => interface,
             Err(_err) => {
@@ -409,7 +419,7 @@ impl RadioDevice {
             }
         };
 
-        log::trace!("[{}] Initializing LoRa instance", own_node_id);
+        log::trace!("Initializing LoRa instance");
         let mut lora = match LoRa::new(Sx126x::new(spi_device, iv, config), false, Delay).await {
             Ok(lora_instance) => lora_instance,
             Err(_err) => {
@@ -417,7 +427,7 @@ impl RadioDevice {
             }
         };
 
-        log::trace!("[{}] Initializing modulation parameters", own_node_id);
+        log::trace!("Initializing modulation parameters");
         let mdltn_params = {
             match lora.create_modulation_params(
                 spreading_factor,
@@ -432,7 +442,7 @@ impl RadioDevice {
             }
         };
 
-        log::trace!("[{}] Initializing TX packet parameters", own_node_id);
+        log::trace!("Initializing TX packet parameters");
         let tx_pkt_params = {
             match lora.create_tx_packet_params(8, false, true, false, &mdltn_params) {
                 Ok(pp) => pp,
@@ -442,7 +452,7 @@ impl RadioDevice {
             }
         };
 
-        log::trace!("[{}] Initializing RX packet parameters", own_node_id);
+        log::trace!("Initializing RX packet parameters");
         let rx_pkt_params = {
             #[cfg(feature = "soft-packet-crc")]
             let rx_buffer_size = (RADIO_PACKET_SIZE + 2) as u8;
@@ -465,7 +475,7 @@ impl RadioDevice {
             tx_pkt_params,
             rx_pkt_params,
         };
-        log::debug!("[{}] Radio device initialized successfully", own_node_id);
+        log::debug!("Radio device initialized successfully");
         Ok(())
     }
 
@@ -478,7 +488,6 @@ impl RadioDevice {
     /// # Parameters
     /// * `tx_receiver` - Channel receiver for outgoing packets from TX scheduler
     /// * `rx_sender` - Channel sender for incoming packets to RX handler
-    /// * `own_node_id` - This node's unique identifier for logging
     /// * `rng_seed` - Seed for random number generator (used for backoff timing)
     ///
     /// # Returns
@@ -504,19 +513,17 @@ impl RadioDevice {
         &mut self,
         tx_receiver: TxPacketQueueReceiver,
         rx_sender: RxPacketQueueSender,
-        own_node_id: u32,
         rng_seed: u64,
     ) -> ! {
         let mut rng = WyRand::seed_from_u64(rng_seed);
         loop {
             // Race between receiving a packet and getting a TX request
-            match select(self.receive_packet(own_node_id), tx_receiver.receive()).await {
+            match select(self.receive_packet(), tx_receiver.receive()).await {
                 Either::First(rx_result) => match rx_result {
                     Ok(rx_packet) => {
                         if rx_packet.packet.sequence().is_some() {
                             log::debug!(
-                                "[{}] *TM2* Packet received: sender: {}, type: {}, sequence: {}, length: {}, packet: {}/{}, link quality: {}",
-                                own_node_id,
+                                "*TM2* Packet received: sender: {}, type: {}, sequence: {}, length: {}, packet: {}/{}, link quality: {}",
                                 rx_packet.packet.sender_node_id(),
                                 rx_packet.packet.message_type(),
                                 rx_packet.packet.sequence().unwrap_or(0),
@@ -527,8 +534,7 @@ impl RadioDevice {
                             );
                         } else {
                             log::debug!(
-                                "[{}] *TM2* Packet received: sender: {}, type: {}, length: {}, link quality: {}",
-                                own_node_id,
+                                "*TM2* Packet received: sender: {}, type: {}, length: {}, link quality: {}",
                                 rx_packet.packet.sender_node_id(),
                                 rx_packet.packet.message_type(),
                                 rx_packet.packet.length,
@@ -537,17 +543,14 @@ impl RadioDevice {
                         }
 
                         if rx_sender.try_send(rx_packet).is_err() {
-                            log::warn!(
-                                "[{}] RX queue full, dropping received packet.",
-                                own_node_id
-                            );
+                            log::warn!("RX queue full, dropping received packet.");
                         }
                     }
                     Err(RadioDeviceError::CRCMismatch) => {
-                        log::debug!("[{}] Dropping packet due to CRC mismatch", own_node_id);
+                        log::debug!("Dropping packet due to CRC mismatch");
                     }
                     Err(_e) => {
-                        log::warn!("[{}] Receive error from radio device", own_node_id);
+                        log::warn!("Receive error from radio device");
                     }
                 },
                 Either::Second(tx_packet) => {
@@ -555,56 +558,49 @@ impl RadioDevice {
                         || tx_packet.message_type() == MessageType::AddTransaction as u8
                     {
                         log::trace!(
-                            "[{}] Transmitting TX packet: type: {}, sequence: {}, length: {}, packet: {}/{}",
-                            own_node_id,
+                            "Transmitting TX packet: type: {}, sequence: {}, length: {}, packet: {}/{}",
                             tx_packet.message_type(),
                             tx_packet.sequence().unwrap_or(0),
                             tx_packet.length,
                             tx_packet.packet_index() + 1,
-                            tx_packet.total_packet_count(),
-                        );
+                            tx_packet.total_packet_count());
                     } else {
                         log::trace!(
-                            "[{}] Transmitting TX packet: type: {}, length: {}",
-                            own_node_id,
+                            "Transmitting TX packet: type: {}, length: {}",
                             tx_packet.message_type(),
                             tx_packet.length
                         );
                     }
                     // Transmit the packet once: wait for a clear channel, then send and break
                     loop {
-                        log::trace!("[{}] Starting CAD before transmit", own_node_id);
+                        log::trace!("Starting CAD before transmit");
                         //On my test hardware CAD sometimes never completes, so add a timeout
                         match select(
-                            self.do_cad(own_node_id),
+                            self.do_cad(),
                             Timer::after(embassy_time::Duration::from_millis(CAD_TIMEOUT_MS)),
                         )
                         .await
                         {
                             Either::First(Ok(false)) => {
                                 // Channel is clear; attempt a single send then exit loop
-                                log::trace!("[{}] Channel clear, transmitting packet", own_node_id);
-                                if self.send_packet(&tx_packet, own_node_id).await.is_err() {
+                                log::trace!("Channel clear, transmitting packet");
+                                if self.send_packet(&tx_packet).await.is_err() {
                                     log::warn!(
-                                        "[{}] Failed to transmit packet: type: {}",
-                                        own_node_id,
+                                        "Failed to transmit packet: type: {}",
                                         tx_packet.message_type()
                                     );
                                 } else {
                                     if tx_packet.sequence().is_some() {
                                         log::debug!(
-                                            "[{}] *TM1* Packet transmitted: type: {}, sequence: {}, length: {}, packet: {}/{}",
-                                            own_node_id,
+                                            "*TM1* Packet transmitted: type: {}, sequence: {}, length: {}, packet: {}/{}",
                                             tx_packet.message_type(),
                                             tx_packet.sequence().unwrap_or(0),
                                             tx_packet.length,
                                             tx_packet.packet_index() + 1,
-                                            tx_packet.total_packet_count(),
-                                        );
+                                            tx_packet.total_packet_count());
                                     } else {
                                         log::debug!(
-                                            "[{}] *TM1* Packet transmitted: type: {}, length: {}",
-                                            own_node_id,
+                                            "*TM1* Packet transmitted: type: {}, length: {}",
                                             tx_packet.message_type(),
                                             tx_packet.length
                                         );
@@ -613,19 +609,19 @@ impl RadioDevice {
                                 break;
                             }
                             Either::First(Ok(true)) => {
-                                log::trace!("[{}] Channel busy, waiting before retry", own_node_id);
+                                log::trace!("Channel busy, waiting before retry");
                                 let wait_ms = CAD_MINIMAL_WAIT_TIME
                                     + rng.next_u64() % CAD_MAX_ADDITIONAL_WAIT_TIME;
                                 Timer::after(embassy_time::Duration::from_millis(wait_ms)).await;
                             }
                             Either::First(Err(_)) => {
-                                log::trace!("[{}] CAD error, waiting before retry", own_node_id);
+                                log::trace!("CAD error, waiting before retry");
                                 let wait_ms = CAD_MINIMAL_WAIT_TIME
                                     + rng.next_u64() % CAD_MAX_ADDITIONAL_WAIT_TIME;
                                 Timer::after(embassy_time::Duration::from_millis(wait_ms)).await;
                             }
                             Either::Second(_) => {
-                                log::trace!("[{}] CAD timeout, waiting before retry", own_node_id);
+                                log::trace!("CAD timeout, waiting before retry");
                                 let wait_ms = CAD_MINIMAL_WAIT_TIME
                                     + rng.next_u64() % CAD_MAX_ADDITIONAL_WAIT_TIME;
                                 Timer::after(embassy_time::Duration::from_millis(wait_ms)).await;
@@ -644,7 +640,6 @@ impl RadioDevice {
     ///
     /// # Parameters
     /// * `packet` - The radio packet to transmit
-    /// * `own_node_id` - This node's unique identifier for logging
     ///
     /// # Returns
     /// * `Ok(())` if transmission succeeds
@@ -653,16 +648,12 @@ impl RadioDevice {
     ///
     /// # Examples
     /// ```rust,no_run
-    /// # async fn example(radio: &mut moonblokz_radio_lib::radio_device_rp_lora_sx1262::RadioDevice, packet: &moonblokz_radio_lib::RadioPacket, own_node_id: u32) -> Result<(), moonblokz_radio_lib::RadioDeviceError> {
-    /// radio.send_packet(packet, own_node_id).await?;
+    /// # async fn example(radio: &mut moonblokz_radio_lib::radio_device_rp_lora_sx1262::RadioDevice, packet: &moonblokz_radio_lib::RadioPacket) -> Result<(), moonblokz_radio_lib::RadioDeviceError> {
+    /// radio.send_packet(packet).await?;
     /// # Ok(())
     /// # }
     /// ```
-    async fn send_packet(
-        &mut self,
-        packet: &RadioPacket,
-        _own_node_id: u32,
-    ) -> Result<(), RadioDeviceError> {
+    async fn send_packet(&mut self, packet: &RadioPacket) -> Result<(), RadioDeviceError> {
         match &mut self.state {
             RadioDeviceState::NotInited => {
                 // Return error if not initialized
@@ -737,9 +728,6 @@ impl RadioDevice {
     /// from the first few bytes. DOS protection is not required in this use-case,
     /// because the bottleneck here is the LoRa network's speed.
     ///
-    /// # Parameters
-    /// * `own_node_id` - This node's unique identifier for logging
-    ///
     /// # Returns
     /// * `Ok(ReceivedPacket)` containing the received data and metadata
     /// * `Err(RadioDeviceError::InitializationFailed)` if device is not initialized
@@ -748,16 +736,13 @@ impl RadioDevice {
     ///
     /// # Examples
     /// ```rust,no_run
-    /// # async fn example(radio: &mut moonblokz_radio_lib::radio_device_rp_lora_sx1262::RadioDevice, own_node_id: u32) -> Result<(), moonblokz_radio_lib::RadioDeviceError> {
-    /// let packet = radio.receive_packet(own_node_id).await?;
+    /// # async fn example(radio: &mut moonblokz_radio_lib::radio_device_rp_lora_sx1262::RadioDevice) -> Result<(), moonblokz_radio_lib::RadioDeviceError> {
+    /// let packet = radio.receive_packet().await?;
     /// println!("Received {} bytes", packet.packet.length);
     /// # Ok(())
     /// # }
     /// ```
-    async fn receive_packet(
-        &mut self,
-        own_node_id: u32,
-    ) -> Result<ReceivedPacket, RadioDeviceError> {
+    async fn receive_packet(&mut self) -> Result<ReceivedPacket, RadioDeviceError> {
         match &mut self.state {
             RadioDeviceState::NotInited => {
                 // Return error if not initialized
@@ -781,8 +766,7 @@ impl RadioDevice {
                 match lora.rx(rx_pkt_params, &mut self.receive_buffer).await {
                     Ok((rx_len, packet_status)) => {
                         log::trace!(
-                            "[{}] Received packet: length={}, rssi={}, snr={}",
-                            own_node_id,
+                            "Received packet: length={}, rssi={}, snr={}",
                             rx_len,
                             packet_status.rssi,
                             packet_status.snr
@@ -809,8 +793,7 @@ impl RadioDevice {
 
                             if received_crc != calculated_crc {
                                 log::trace!(
-                                    "[{}] *TM5* CRC mismatch: received={:04X}, calculated={:04X}. link quality: {}. Dropping packet.",
-                                    own_node_id,
+                                    "*TM5* CRC mismatch: received={:04X}, calculated={:04X}. link quality: {}. Dropping packet.",
                                     received_crc,
                                     calculated_crc,
                                     calculate_link_quality(packet_status.rssi, packet_status.snr)
@@ -859,9 +842,6 @@ impl RadioDevice {
     /// CAD is used to detect if there is any LoRa activity on the configured channel
     /// before transmitting, helping to avoid collisions in shared spectrum.
     ///
-    /// # Parameters
-    /// * `own_node_id` - This node's unique identifier for logging
-    ///
     /// # Returns
     /// * `Ok(true)` if channel activity is detected
     /// * `Ok(false)` if no channel activity is detected
@@ -870,15 +850,15 @@ impl RadioDevice {
     ///
     /// # Examples
     /// ```rust,no_run
-    /// # async fn example(radio: &mut moonblokz_radio_lib::radio_device_rp_lora_sx1262::RadioDevice, own_node_id: u32) -> Result<(), moonblokz_radio_lib::RadioDeviceError> {
-    /// let channel_busy = radio.do_cad(own_node_id).await?;
+    /// # async fn example(radio: &mut moonblokz_radio_lib::radio_device_rp_lora_sx1262::RadioDevice) -> Result<(), moonblokz_radio_lib::RadioDeviceError> {
+    /// let channel_busy = radio.do_cad().await?;
     /// if !channel_busy {
     ///     // Safe to transmit
     /// }
     /// # Ok(())
     /// # }
     /// ```
-    async fn do_cad(&mut self, _own_node_id: u32) -> Result<bool, RadioDeviceError> {
+    async fn do_cad(&mut self) -> Result<bool, RadioDeviceError> {
         match &mut self.state {
             RadioDeviceState::NotInited => {
                 // Return error if not initialized

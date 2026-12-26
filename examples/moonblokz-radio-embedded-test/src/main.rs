@@ -115,7 +115,9 @@ async fn main(spawner: Spawner) {
         own_node_id += 1000; // Ensure node ID is at least 1000 to be the same length
     }
 
-    log::info!("Own node id: {}", own_node_id);
+    // The console writes it in front of every line from here on (DEC-626).
+    rp_usb_console::set_log_prefix(format_args!("[{}] ", own_node_id));
+    log::info!("Node identifier set");
 
     let mut radio_device: RadioDevice = RadioDevice::new();
     //TODO: use some general configuration for the radio, not hardcoded node_id
@@ -139,7 +141,6 @@ async fn main(spawner: Spawner) {
                 SpreadingFactor::_7,
                 Bandwidth::_125KHz,
                 CodingRate::_4_5,
-                own_node_id,
             )
             .await
             .is_err()
@@ -166,7 +167,6 @@ async fn main(spawner: Spawner) {
                 SpreadingFactor::_7,
                 Bandwidth::_125KHz,
                 CodingRate::_4_5,
-                own_node_id,
             )
             .await
             .is_err()
@@ -239,8 +239,7 @@ async fn main(spawner: Spawner) {
                                 // TODO: Already have message, should we report back?
                             } else {
                                 log::info!(
-                                    "[{}] *TM6* Received AddBlock message: sender: {}, sequence: {} length: {}",
-                                    own_node_id,
+                                    "*TM6* Received AddBlock message: sender: {}, sequence: {} length: {}",
                                     msg.sender_node_id(),
                                     sequence,
                                     msg.length()
@@ -321,8 +320,7 @@ async fn main(spawner: Spawner) {
                     let message =
                         RadioMessage::add_block_with(own_node_id, sequence_number, &payload);
                     log::info!(
-                        "[{}] *TM7* Sending AddBlock: sender: {}, sequence: {}, length: {}",
-                        own_node_id,
+                        "*TM7* Sending AddBlock: sender: {}, sequence: {}, length: {}",
                         message.sender_node_id(),
                         sequence_number,
                         message.length()
@@ -348,11 +346,7 @@ async fn main(spawner: Spawner) {
             Either3::Third(command_msg) => {
                 if let Ok(command_str) = core::str::from_utf8(&command_msg) {
                     if let Some(seq) = parse_measurement_command(command_str) {
-                        log::info!(
-                            "[{}] *TM3* Start measurement: sequence: {}",
-                            own_node_id,
-                            seq
-                        );
+                        log::info!("*TM3* Start measurement: sequence: {}", seq);
 
                         // Create payload with repeating bytes of the sequence number (use low byte)
                         let seq_byte = (seq & 0xFF) as u8;
@@ -360,8 +354,7 @@ async fn main(spawner: Spawner) {
 
                         let message = RadioMessage::add_block_with(own_node_id, seq, &payload);
                         log::info!(
-                            "[{}] *TM7* Sending AddBlock: sender: {}, sequence: {}, length: {}",
-                            own_node_id,
+                            "*TM7* Sending AddBlock: sender: {}, sequence: {}, length: {}",
                             own_node_id,
                             seq,
                             message.length()
@@ -389,11 +382,7 @@ async fn main(spawner: Spawner) {
                             // Resuming automatic sending, schedule next send
                             next_send_time = Instant::now() + Duration::from_secs(interval);
                         }
-                        log::info!(
-                            "[{}] Message send interval set to {} seconds",
-                            own_node_id,
-                            interval
-                        );
+                        log::info!("Message send interval set to {} seconds", interval);
                     } else if is_connection_matrix_command(command_str) {
                         let _ = radio_communication_manager
                             .report_message_processing_status(moonblokz_radio_lib::MessageProcessingResult::RequestConnectionMatrixIntoLog);

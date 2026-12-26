@@ -115,6 +115,7 @@ use crate::radio_devices::{radio_device_task, RadioDevice};
 use crate::tx_scheduler::tx_scheduler_task;
 use embassy_executor::Spawner;
 mod messages;
+pub mod node_scope;
 mod relay_manager;
 mod rx_handler;
 mod tx_scheduler;
@@ -1128,12 +1129,7 @@ impl RadioCommunicationManager {
         own_node_id: u32,
         rng_seed: u64,
     ) -> Result<(), RadioInitError> {
-        log!(
-            log::Level::Info,
-            "[{}] Initializing radio communication. Own node ID: {}",
-            own_node_id,
-            own_node_id
-        );
+        log!(log::Level::Info, "Initializing radio communication");
 
         let mut rng = WyRand::seed_from_u64(rng_seed);
 
@@ -1161,11 +1157,7 @@ impl RadioCommunicationManager {
         if radion_device_task_result.is_err() {
             return Err(RadioInitError::RadioDeviceTaskInitError);
         }
-        log!(
-            log::Level::Debug,
-            "[{}] Radio device task spawned",
-            own_node_id
-        );
+        log!(log::Level::Debug, "Radio device task spawned");
 
         let tx_scheduler_task_result = spawner.spawn(tx_scheduler_task(
             outgoing_message_queue.receiver(),
@@ -1180,11 +1172,7 @@ impl RadioCommunicationManager {
         if tx_scheduler_task_result.is_err() {
             return Err(RadioInitError::TxTaskInitError);
         }
-        log!(
-            log::Level::Debug,
-            "[{}] TX Scheduler task spawned",
-            own_node_id
-        );
+        log!(log::Level::Debug, "TX Scheduler task spawned");
 
         let rx_handler_task_result = spawner.spawn(rx_handler::rx_handler_task(
             incoming_message_queue.sender(),
@@ -1204,16 +1192,8 @@ impl RadioCommunicationManager {
         if rx_handler_task_result.is_err() {
             return Err(RadioInitError::RxTaskInitError);
         }
-        log!(
-            log::Level::Debug,
-            "[{}] RX Handler task spawned",
-            own_node_id
-        );
-        log!(
-            log::Level::Info,
-            "[{}] Radio communication initialized",
-            own_node_id
-        );
+        log!(log::Level::Debug, "RX Handler task spawned");
+        log!(log::Level::Info, "Radio communication initialized");
 
         self.state = RadioCommunicationManagerState::Initialized {
             outgoing_message_queue_sender: outgoing_message_queue.sender(),
