@@ -728,8 +728,6 @@ impl RadioDevice {
     /// from the first few bytes. DOS protection is not required in this use-case,
     /// because the bottleneck here is the LoRa network's speed.
     ///
-    /// # Parameters
-    ///
     /// # Returns
     /// * `Ok(ReceivedPacket)` containing the received data and metadata
     /// * `Err(RadioDeviceError::InitializationFailed)` if device is not initialized
@@ -843,8 +841,6 @@ impl RadioDevice {
     ///
     /// CAD is used to detect if there is any LoRa activity on the configured channel
     /// before transmitting, helping to avoid collisions in shared spectrum.
-    ///
-    /// # Parameters
     ///
     /// # Returns
     /// * `Ok(true)` if channel activity is detected
