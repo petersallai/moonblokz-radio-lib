@@ -763,13 +763,29 @@ impl RadioDevice {
                         return Err(RadioDeviceError::ReceiveFailed);
                     }
                 };
-                match lora.rx(rx_pkt_params, &mut self.receive_buffer).await {
+                let received = loop {
+                    match lora.rx(rx_pkt_params, &mut self.receive_buffer).await {
+                        // Nothing was received: keep listening.
+                        Err(RadioError::HeaderError) => {}
+                        // The chip's CRC check is not reliable: the software CRC decides.
+                        #[cfg(feature = "soft-packet-crc")]
+                        Err(RadioError::CrcError) => {
+                            break lora
+                                .get_rx_result(rx_pkt_params, &mut self.receive_buffer)
+                                .await;
+                        }
+                        received => break received,
+                    }
+                };
+                match received {
                     Ok((rx_len, packet_status)) => {
+                        let rssi = packet_status.rssi.dbm();
+                        let snr = packet_status.snr.db();
                         log::trace!(
                             "Received packet: length={}, rssi={}, snr={}",
                             rx_len,
-                            packet_status.rssi,
-                            packet_status.snr
+                            rssi,
+                            snr
                         );
                         // Create RadioPacket from received data
                         let mut data = [0u8; RADIO_PACKET_SIZE];
@@ -796,7 +812,7 @@ impl RadioDevice {
                                     "*TM5* CRC mismatch: received={:04X}, calculated={:04X}. link quality: {}. Dropping packet.",
                                     received_crc,
                                     calculated_crc,
-                                    calculate_link_quality(packet_status.rssi, packet_status.snr)
+                                    calculate_link_quality(rssi, snr)
                                 );
                                 return Err(RadioDeviceError::CRCMismatch);
                             }
@@ -809,10 +825,7 @@ impl RadioDevice {
                                     data,
                                     length: data_len,
                                 },
-                                link_quality: calculate_link_quality(
-                                    packet_status.rssi,
-                                    packet_status.snr,
-                                ),
+                                link_quality: calculate_link_quality(rssi, snr),
                             })
                         }
                         #[cfg(not(feature = "soft-packet-crc"))]
@@ -824,10 +837,7 @@ impl RadioDevice {
                                     data,
                                     length: copy_len,
                                 },
-                                link_quality: calculate_link_quality(
-                                    packet_status.rssi,
-                                    packet_status.snr,
-                                ),
+                                link_quality: calculate_link_quality(rssi, snr),
                             })
                         }
                     }
