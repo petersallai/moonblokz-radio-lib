@@ -12,15 +12,15 @@ Examples:
 - `examples/moonblokz-radio-embedded-test/` for RP2040 builds.
 
 ## Build, Test, and Development Commands
-- `cargo build --features std,radio-device-simulator,memory-config-large`  
+- `cargo build --no-default-features --features std,radio-device-simulator,memory-config-large`  
   Build for local simulation.
-- `cargo run --example moonblokz-radio-std-test --features std,radio-device-echo,memory-config-large`  
+- `cd examples/moonblokz-radio-std-test && cargo run`  
   Run the standard example.
 - `cargo test --features std,radio-device-echo,memory-config-large`  
   Run unit tests with the echo backend.
-- `cargo test --features std,radio-device-simulator,memory-config-large`  
+- `cargo test --no-default-features --features std,radio-device-simulator,memory-config-large`  
   Run unit tests with simulator backend.
-- `cd examples/moonblokz-radio-embedded-test && cargo build --target thumbv6m-none-eabi --features radio-device-rp-lora-sx1262,memory-config-medium`  
+- `cd examples/moonblokz-radio-embedded-test && cargo build --release --target thumbv6m-none-eabi`  
   Build embedded example for RP2040.
 
 ## Architecture Invariants (From VII/2 and VII/3)
@@ -36,7 +36,7 @@ Examples:
 - Typical deploy flow for boards without debug probe: build ELF, convert with `elf2uf2-rs`, copy UF2 to `RPI-RP2`.
 
 ## Coding Style & Naming Conventions
-Use Rust 2021 idioms with `snake_case` for functions/modules, `CamelCase` for types, and `SCREAMING_SNAKE_CASE` for constants. Use 4-space indentation and explicit `#[cfg(...)]` gates for `std` vs `no_std` paths. Preserve node-id-prefixed logs for multi-node tracing.
+Use Rust 2021 idioms with `snake_case` for functions/modules, `CamelCase` for types, and `SCREAMING_SNAKE_CASE` for constants. Use 4-space indentation and explicit `#[cfg(...)]` gates for `std` vs `no_std` paths. No log line contains the node's own identifier: the receiving logger writes it (`node_scope`).
 
 Run formatting/lints before opening a PR:
 - `cargo fmt`

@@ -135,7 +135,7 @@ These affect: connection matrix size, wait pool size, packet buffers. Do NOT cha
 **Debug Features**:
 - `connection-matrix-logging` - Enables `MessageProcessingResult::RequestConnectionMatrixIntoLog` and `log_connection_matrix()` method
   - Logs connection matrix at error level in compact encoded format (A-Z, a-z, 0-9, -, _ = values 0-63)
-  - Each log line prefixed with `[node_id]` for consistency
+  - No log line contains the own node ID: the logger writes it
   - Long rows split into chunks of 100 characters per line
 
 **Memory Management Philosophy**:
@@ -391,10 +391,10 @@ Radio device selected by mutually-exclusive features - see compile-time assertio
 
 ### Logging Pattern
 
-All log statements follow a consistent format with node ID prefix:
+No log line contains the node's own identifier: the receiving logger writes it (`node_scope::current_node()`).
 ```rust
-log::debug!("[{}] Message text here", self.own_node_id);
-log::error!("[{}] Error message", self.own_node_id);
+log::debug!("Message text here");
+log::error!("Error message");
 ```
 This enables filtering logs by node in multi-node simulations.
 
@@ -404,7 +404,7 @@ This enables filtering logs by node in multi-node simulations.
 # Run tests (requires std feature and a radio device)
 cargo test --features std,radio-device-echo,memory-config-large
 # Or with simulator:
-cargo test --features std,radio-device-simulator,memory-config-large
+cargo test --no-default-features --features std,radio-device-simulator,memory-config-large
 
 # Tests live in #[cfg(all(test, feature = "std"))] blocks
 # See relay_manager.rs tests module (after line 910) for examples
@@ -414,14 +414,15 @@ cargo test --features std,radio-device-simulator,memory-config-large
 
 ```bash
 # Development (simulator)
-cargo build --features std,radio-device-simulator,memory-config-large
+cargo build --no-default-features --features std,radio-device-simulator,memory-config-large
 
 # Embedded (RP2040 + LoRa) - from examples/moonblokz-radio-embedded-test directory
 cd examples/moonblokz-radio-embedded-test
-cargo build --target thumbv6m-none-eabi --features radio-device-rp-lora-sx1262,memory-config-medium
+cargo build --release --target thumbv6m-none-eabi
 
-# Run std example from workspace root
-cargo run --example moonblokz-radio-std-test --features std,radio-device-echo,memory-config-large
+# Run std example - from examples/moonblokz-radio-std-test directory
+cd examples/moonblokz-radio-std-test
+cargo run
 ```
 
 ## Common Pitfalls

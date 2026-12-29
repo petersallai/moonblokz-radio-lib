@@ -1,47 +1,67 @@
-use embassy_executor::Spawner;
-use embassy_futures::select::select_array;
-use embassy_time::{Duration, Timer};
-use env_logger;
-use env_logger::Builder;
-use log::LevelFilter;
-use log::log;
-use moonblokz_radio_lib::RadioConfiguration;
-use moonblokz_radio_lib::RadioMessage;
-use moonblokz_radio_lib::radio_device_echo::RadioDevice;
-use moonblokz_radio_lib::{RadioCommunicationManager, ScoringMatrix};
+//! One node with an echo radio: it hears what it sends. Many nodes in one
+//! process need the simulator device (`radio-device-simulator`).
 
-#[embassy_executor::task(pool_size = 10)]
-async fn run(node_id: u32, radio_communication_manager: &'static RadioCommunicationManager) -> ! {
-    let mut i: u8 = 0;
-    loop {
-        log!(
-            log::Level::Debug,
-            "sending message from node {}: {}",
-            node_id,
-            i
-        );
-        let payload: [u8; 1111] = [i; 1111];
-        let _ = radio_communication_manager.send_message(RadioMessage::add_transaction_with(
-            node_id, i as u32, 1, &payload,
-        ));
-        Timer::after(Duration::from_secs(5)).await;
-        i += 1;
-    }
+use std::io::Write;
+
+use embassy_executor::Spawner;
+use embassy_time::Timer;
+use moonblokz_radio_lib::node_scope::{current_node, in_node};
+use moonblokz_radio_lib::radio_devices::RadioDevice;
+use moonblokz_radio_lib::{
+    IncomingMessageItem, RadioCommunicationManager, RadioConfiguration, RadioMessage, ScoringMatrix,
+};
+
+const NODE: u32 = 1;
+
+#[embassy_executor::task]
+async fn send(radio: &'static RadioCommunicationManager) {
+    in_node(NODE, async {
+        for sequence in 0.. {
+            log::info!("sending block {sequence}");
+            let payload = [sequence as u8; 1111];
+            let message = RadioMessage::add_block_with(NODE, sequence, &payload);
+            if radio.send_message(message).is_err() {
+                log::error!("the message was not taken");
+            }
+            Timer::after_secs(5).await;
+        }
+    })
+    .await
+}
+
+#[embassy_executor::task]
+async fn receive(radio: &'static RadioCommunicationManager) {
+    in_node(NODE, async {
+        loop {
+            match radio.receive_message().await {
+                Ok(IncomingMessageItem::NewMessage(message)) => log::info!(
+                    "received message: from node {}, type {}, length {}",
+                    message.sender_node_id(),
+                    message.message_type(),
+                    message.length()
+                ),
+                Ok(IncomingMessageItem::CheckIfAlreadyHaveMessage(..)) => {}
+                Err(_) => log::error!("receiving failed"),
+            }
+        }
+    })
+    .await
 }
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    Builder::new()
-        .filter_level(LevelFilter::Debug) // Sets the default level to INFO
-        // You can also add more filters if needed, e.g., for specific modules:
-        // .filter_module("my_app::networking", LevelFilter::Debug)
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Debug)
+        // The library's lines do not contain the node: the logger writes it.
+        .format(|out, record| {
+            let node = current_node().map_or(String::new(), |node| format!("[{node}] "));
+            let (level, target) = (record.level(), record.target());
+            writeln!(out, "[{level} {target}] {node}{}", record.args())
+        })
         .init();
 
-    log!(log::Level::Debug, "Starting up");
-    let radio_device_1: RadioDevice = RadioDevice::new();
-
-    let mut radio_communication_manager_temp_1 = RadioCommunicationManager::new();
-    let radio_configuration = RadioConfiguration {
+    let radio = Box::leak(Box::new(RadioCommunicationManager::new()));
+    let configuration = RadioConfiguration {
         delay_between_tx_packets: 1,
         delay_between_tx_messages: 10,
         echo_request_minimal_interval: 1440,
@@ -49,90 +69,18 @@ async fn main(spawner: Spawner) {
         echo_gathering_timeout: 10,
         relay_position_delay: 1,
         scoring_matrix: ScoringMatrix::new([[1, 1, 1, 1]; 4], 16, 48, 0),
+        retry_interval_for_missing_packets: 60,
+        tx_maximum_random_delay: 200,
     };
-
-    _ = radio_communication_manager_temp_1.initialize(
-        radio_configuration,
-        &spawner,
-        radio_device_1,
-        0,
-        0,
-    );
-    log!(log::Level::Debug, "radio communication manager 1 started");
-    let radio_communication_manager_1: &'static RadioCommunicationManager =
-        Box::leak(Box::new(radio_communication_manager_temp_1));
-    log!(
-        log::Level::Debug,
-        "spawning task to send messages to radio communication manager 1"
-    );
-
-    spawner
-        .spawn(run(1, &radio_communication_manager_1))
-        .unwrap();
-
-    let radio_device_2: RadioDevice = RadioDevice::new();
-
-    let mut radio_communication_manager_temp_2 = RadioCommunicationManager::new();
-    let radio_configuration = RadioConfiguration {
-        delay_between_tx_packets: 1,
-        delay_between_tx_messages: 10,
-        echo_request_minimal_interval: 1440,
-        echo_messages_target_interval: 100,
-        echo_gathering_timeout: 10,
-        relay_position_delay: 1,
-        scoring_matrix: ScoringMatrix::new([[1, 1, 1, 1]; 4], 16, 48, 0),
-    };
-
-    let res = radio_communication_manager_temp_2.initialize(
-        radio_configuration,
-        &spawner,
-        radio_device_2,
-        1,
-        1,
-    );
-    if res.is_err() {
-        log!(
-            log::Level::Error,
-            "Error initializing radio communication manager 2: {:?}",
-            res.err()
-        );
-    }
-    log!(log::Level::Debug, "radio communication manager 2 started");
-    let radio_communication_manager_2: &'static RadioCommunicationManager =
-        Box::leak(Box::new(radio_communication_manager_temp_2));
-    log!(
-        log::Level::Debug,
-        "spawning task to send messages to radio communication manager 2"
-    );
-
-    spawner
-        .spawn(run(2, &radio_communication_manager_2))
-        .unwrap();
-
-    let mut radio_communication_managers = vec![];
-    radio_communication_managers.push(radio_communication_manager_1);
-    radio_communication_managers.push(radio_communication_manager_2);
-
-    log!(log::Level::Debug, "task spawned, now receiving messages");
-    loop {
-        let (message, _) = select_array([
-            radio_communication_manager_1.receive_message(),
-            radio_communication_manager_2.receive_message(),
-        ])
-        .await;
-        if let Ok(msg) = message {
-            let (anchor_sequence, _, _) = msg.get_add_transaction_data().unwrap();
-            log!(
-                log::Level::Debug,
-                "Received message: from node: {}, type: {}, sequence: {}, length: {}",
-                msg.sender_node_id(),
-                msg.message_type(),
-                anchor_sequence,
-                msg.length()
-            );
-        } else {
-            log!(log::Level::Error, "Error receiving message");
-            continue;
-        }
-    }
+    radio
+        .initialize(
+            configuration,
+            &spawner,
+            RadioDevice::new(),
+            NODE,
+            NODE.into(),
+        )
+        .expect("the radio starts");
+    spawner.spawn(send(radio)).expect("a free task");
+    spawner.spawn(receive(radio)).expect("a free task");
 }

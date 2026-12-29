@@ -2,6 +2,8 @@
 name = "moonblokz-radio-lib"
 version = "0.1.0"
 edition = "2021"
+# The newest dependencies that the installed Rust can build.
+resolver = "3"
 
 [dependencies]
 embassy-sync = { version = "0.7"}
