@@ -1,3 +1,5 @@
+> **This repository has moved.** MoonBlokz is developed in one repository now: [moonblokz/moonblokz](https://github.com/moonblokz/moonblokz). The content of this one is in [`crates/moonblokz-radio-lib`](https://github.com/moonblokz/moonblokz/tree/main/crates/moonblokz-radio-lib), with its history. This copy is archived and no longer changes.
+
 # MoonBlokz Radio Library
 
 MoonBlokz is a Decentralized Physical Infrastructure Network (DePIN) system optimized for microcontrollers and radio communication, operating independently of any central infrastructure. [https://www.moonblokz.com](https://www.moonblokz.com).
